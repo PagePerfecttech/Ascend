@@ -1,0 +1,41 @@
+# Railway Configuration for AI SEO Agent SaaS Backend
+# This file configures the Railway deployment settings
+
+[build]
+builder = "dockerfile"
+dockerfile = "Dockerfile"
+
+[deploy]
+startCommand = "uvicorn main:app --host 0.0.0.0 --port $PORT"
+restartPolicyType = "on_failure"
+restartPolicyMaxRetries = 5
+
+[deploy.healthchecks]
+enabled = true
+
+[deploy.healthchecks.cpu]
+percentage = 80
+
+[deploy.healthchecks.memory]
+percentage = 80
+
+[variables]
+ENVIRONMENT = "production"
+DEBUG = "false"
+LOG_LEVEL = "INFO"
+HOST = "0.0.0.0"
+PORT = "$PORT"
+CORS_ORIGINS = "[\"https://yourdomain.com\"]"
+CORS_ALLOW_CREDENTIALS = "true"
+CORS_ALLOW_METHODS = "[\"GET\", \"POST\", \"PUT\", \"DELETE\", \"OPTIONS\"]"
+CORS_ALLOW_HEADERS = "[\"*\"]"
+ACCESS_TOKEN_EXPIRE_MINUTES = "30"
+REFRESH_TOKEN_EXPIRE_DAYS = "7"
+ALGORITHM = "HS256"
+CACHE_TTL_RANKING_DATA = "3600"
+CACHE_TTL_TRAFFIC_DATA = "21600"
+CACHE_TTL_CAMPAIGN_DATA = "86400"
+MAX_RETRIES = "5"
+INITIAL_RETRY_DELAY = "1.0"
+MAX_RETRY_DELAY = "16.0"
+R2_REGION = "auto"

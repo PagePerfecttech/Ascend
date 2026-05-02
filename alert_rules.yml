@@ -1,0 +1,160 @@
+groups:
+  - name: application_alerts
+    interval: 30s
+    rules:
+      # High error rate alert
+      - alert: HighErrorRate
+        expr: |
+          (sum(rate(http_requests_total{status=~"5.."}[5m])) / sum(rate(http_requests_total[5m]))) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High error rate detected"
+          description: "Error rate is {{ $value | humanizePercentage }} over the last 5 minutes"
+
+      # High response time alert
+      - alert: HighResponseTime
+        expr: |
+          histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High response time detected"
+          description: "P95 response time is {{ $value | humanizeDuration }}"
+
+      # Database connection pool exhaustion
+      - alert: DatabaseConnectionPoolExhausted
+        expr: |
+          db_connections_active >= 18
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Database connection pool near exhaustion"
+          description: "Active connections: {{ $value }}/20"
+
+      # Agent task failure rate
+      - alert: HighAgentFailureRate
+        expr: |
+          (sum(rate(agent_tasks_total{status="failed"}[5m])) / sum(rate(agent_tasks_total[5m]))) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High agent task failure rate"
+          description: "Agent failure rate is {{ $value | humanizePercentage }}"
+
+      # No active goals
+      - alert: NoActiveGoals
+        expr: |
+          goals_total == 0
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: "No active goals"
+          description: "There are currently no active SEO goals"
+
+      # Ranking drop alert
+      - alert: RankingDrop
+        expr: |
+          increase(ranking_changes_total{direction="down"}[1h]) > 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Significant ranking drops detected"
+          description: "{{ $value }} ranking drops detected in the last hour"
+
+      # Traffic drop alert
+      - alert: TrafficDrop
+        expr: |
+          increase(traffic_changes_total{direction="decrease"}[1h]) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Organic traffic drop detected"
+          description: "{{ $value }} traffic drops detected in the last hour"
+
+      # Backlink loss alert
+      - alert: BacklinkLoss
+        expr: |
+          increase(backlinks_lost_total[1h]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backlink loss detected"
+          description: "{{ $value }} backlinks lost in the last hour"
+
+      # Cache hit rate too low
+      - alert: LowCacheHitRate
+        expr: |
+          (sum(rate(cache_hits_total[5m])) / (sum(rate(cache_hits_total[5m])) + sum(rate(cache_misses_total[5m])))) < 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low cache hit rate"
+          description: "Cache hit rate is {{ $value | humanizePercentage }}"
+
+  - name: infrastructure_alerts
+    interval: 30s
+    rules:
+      # High CPU usage
+      - alert: HighCPUUsage
+        expr: |
+          (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m]))) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage"
+          description: "CPU usage is {{ $value | humanizePercentage }}"
+
+      # High memory usage
+      - alert: HighMemoryUsage
+        expr: |
+          (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage"
+          description: "Memory usage is {{ $value | humanizePercentage }}"
+
+      # Disk space low
+      - alert: DiskSpaceLow
+        expr: |
+          (node_filesystem_avail_bytes{fstype!~"tmpfs"} / node_filesystem_size_bytes) < 0.1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Low disk space"
+          description: "Available disk space is {{ $value | humanizePercentage }}"
+
+      # Elasticsearch cluster unhealthy
+      - alert: ElasticsearchClusterUnhealthy
+        expr: |
+          elasticsearch_cluster_health_status != 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Elasticsearch cluster unhealthy"
+          description: "Elasticsearch cluster status is not green"
+
+      # Prometheus scrape failure
+      - alert: PrometheusScrapeFailure
+        expr: |
+          up == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus scrape failure"
+          description: "Target {{ $labels.job }} is down"

@@ -1,0 +1,301 @@
+name: Railway Deployment Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - 'backend/**'
+      - 'Dockerfile'
+      - '.github/workflows/railway-deploy.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'backend/**'
+      - 'Dockerfile'
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/backend
+
+jobs:
+  # Job 1: Lint and Test
+  lint-and-test:
+    runs-on: ubuntu-latest
+    name: Lint and Test Backend
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install poetry
+          cd backend
+          poetry install
+      
+      - name: Lint with flake8
+        run: |
+          cd backend
+          poetry run flake8 app --count --select=E9,F63,F7,F82 --show-source --statistics
+          poetry run flake8 app --count --exit-zero --max-complexity=10 --max-line-length=127 --statistics
+      
+      - name: Type check with mypy
+        run: |
+          cd backend
+          poetry run mypy app --ignore-missing-imports || true
+      
+      - name: Format check with black
+        run: |
+          cd backend
+          poetry run black --check app || true
+      
+      - name: Run tests
+        run: |
+          cd backend
+          poetry run pytest tests/ -v --cov=app --cov-report=xml
+      
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v3
+        with:
+          files: ./backend/coverage.xml
+          flags: unittests
+          name: codecov-umbrella
+
+  # Job 2: Build Docker Image
+  build-docker:
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    name: Build Docker Image
+    permissions:
+      contents: read
+      packages: write
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v2
+      
+      - name: Log in to Container Registry
+        uses: docker/login-action@v2
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v4
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+      
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v4
+        with:
+          context: .
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Job 3: Security Scan
+  security-scan:
+    needs: build-docker
+    runs-on: ubuntu-latest
+    name: Security Scan
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: 'fs'
+          scan-ref: 'backend'
+          format: 'sarif'
+          output: 'trivy-results.sarif'
+      
+      - name: Upload Trivy results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v2
+        with:
+          sarif_file: 'trivy-results.sarif'
+
+  # Job 4: Deploy to Railway
+  deploy-railway:
+    needs: [lint-and-test, build-docker, security-scan]
+    runs-on: ubuntu-latest
+    name: Deploy to Railway
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Install Railway CLI
+        run: npm install -g @railway/cli
+      
+      - name: Deploy to Railway
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          railway up --service backend
+      
+      - name: Wait for deployment
+        run: sleep 30
+      
+      - name: Test deployment
+        run: |
+          # Get deployment URL from Railway
+          RAILWAY_URL=$(railway domain)
+          
+          # Test health endpoint
+          curl -f https://$RAILWAY_URL/health || exit 1
+          
+          # Test database connection
+          curl -f https://$RAILWAY_URL/health/db || exit 1
+      
+      - name: Notify deployment success
+        if: success()
+        uses: actions/github-script@v6
+        with:
+          script: |
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: '✅ Deployment to Railway successful!'
+            })
+      
+      - name: Notify deployment failure
+        if: failure()
+        uses: actions/github-script@v6
+        with:
+          script: |
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: '❌ Deployment to Railway failed. Check logs for details.'
+            })
+
+  # Job 5: Post-Deployment Tests
+  post-deployment-tests:
+    needs: deploy-railway
+    runs-on: ubuntu-latest
+    name: Post-Deployment Tests
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests pytest
+      
+      - name: Run smoke tests
+        env:
+          API_URL: ${{ secrets.RAILWAY_API_URL }}
+        run: |
+          python -m pytest tests/smoke_tests.py -v
+      
+      - name: Run integration tests
+        env:
+          API_URL: ${{ secrets.RAILWAY_API_URL }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          python -m pytest tests/integration_tests.py -v
+
+  # Job 6: Performance Monitoring
+  performance-monitoring:
+    needs: post-deployment-tests
+    runs-on: ubuntu-latest
+    name: Performance Monitoring
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      
+      - name: Install monitoring tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install locust requests
+      
+      - name: Run performance tests
+        env:
+          API_URL: ${{ secrets.RAILWAY_API_URL }}
+        run: |
+          # Run basic load test
+          locust -f tests/load_tests.py --headless -u 100 -r 10 -t 60s --host=$API_URL || true
+      
+      - name: Check response times
+        env:
+          API_URL: ${{ secrets.RAILWAY_API_URL }}
+        run: |
+          python tests/performance_check.py
+
+  # Job 7: Notify Team
+  notify-team:
+    needs: [deploy-railway, post-deployment-tests, performance-monitoring]
+    runs-on: ubuntu-latest
+    name: Notify Team
+    if: always()
+    
+    steps:
+      - name: Determine status
+        id: status
+        run: |
+          if [ "${{ needs.deploy-railway.result }}" == "success" ] && \
+             [ "${{ needs.post-deployment-tests.result }}" == "success" ] && \
+             [ "${{ needs.performance-monitoring.result }}" == "success" ]; then
+            echo "status=success" >> $GITHUB_OUTPUT
+          else
+            echo "status=failure" >> $GITHUB_OUTPUT
+          fi
+      
+      - name: Send Slack notification
+        uses: slackapi/slack-github-action@v1.24.0
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK }}
+          payload: |
+            {
+              "text": "Railway Deployment ${{ steps.status.outputs.status }}",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*Railway Deployment ${{ steps.status.outputs.status }}*\n*Repository:* ${{ github.repository }}\n*Branch:* ${{ github.ref }}\n*Commit:* ${{ github.sha }}\n*Author:* ${{ github.actor }}"
+                  }
+                }
+              ]
+            }
+        if: always()
